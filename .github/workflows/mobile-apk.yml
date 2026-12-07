@@ -1,0 +1,288 @@
+# Mine Intelligence Mobile: builds an installable Android APK from
+# mine-intelligence-mobile.html (top folder of this repo). It builds in its own
+# folder (mobile-android/) and release (mobile-latest), separate from android/.
+name: Build Mobile APK
+on:
+  push:
+    branches: [main]
+    paths: ["mine-intelligence-mobile.html", ".github/workflows/mobile-apk.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the Android project
+        run: |
+          mkdir -p mobile-android
+          cat > mobile-android/settings.gradle <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "MineIntelligenceMobile"
+          include ':app'
+          EOF_FILE
+          mkdir -p mobile-android
+          cat > mobile-android/build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF_FILE
+          mkdir -p mobile-android
+          cat > mobile-android/gradle.properties <<'EOF_FILE'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF_FILE
+          mkdir -p mobile-android/app
+          cat > mobile-android/app/build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.mineintelligence.mobile'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.mineintelligence.mobile"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes {
+                  release { minifyEnabled false }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies { }
+          EOF_FILE
+          mkdir -p mobile-android/app/src/main
+          cat > mobile-android/app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <!-- Only used when you point the app at a local Ollama server on your network. -->
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="@string/app_name"
+                  android:icon="@drawable/ic_launcher"
+                  android:allowBackup="true"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@style/AppTheme">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <!-- Open .csv files from a file manager or "Share" straight into the app. -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/csv" />
+                          <data android:mimeType="text/comma-separated-values" />
+                          <data android:mimeType="text/plain" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p mobile-android/app/src/main/res/values
+          cat > mobile-android/app/src/main/res/values/strings.xml <<'EOF_FILE'
+          <resources><string name="app_name">Mine Intelligence</string></resources>
+          EOF_FILE
+          mkdir -p mobile-android/app/src/main/res/values
+          cat > mobile-android/app/src/main/res/values/styles.xml <<'EOF_FILE'
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#0e1013</item>
+                  <item name="android:statusBarColor">#0e1013</item>
+                  <item name="android:navigationBarColor">#121418</item>
+              </style>
+          </resources>
+          EOF_FILE
+          mkdir -p mobile-android/app/src/main/res/drawable
+          cat > mobile-android/app/src/main/res/drawable/ic_launcher.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="64" android:viewportHeight="64">
+              <path android:fillColor="#F5B301" android:pathData="M14,0h36a14,14 0,0 1,14 14v36a14,14 0,0 1,-14 14h-36a14,14 0,0 1,-14 -14v-36a14,14 0,0 1,14 -14z"/>
+              <path android:fillColor="#1A1400" android:pathData="M12,48L26,22L35,35L42,26L54,48Z"/>
+          </vector>
+          EOF_FILE
+          mkdir -p mobile-android/app/src/main/java/com/mineintelligence/mobile
+          cat > mobile-android/app/src/main/java/com/mineintelligence/mobile/MainActivity.java <<'EOF_FILE'
+          package com.mineintelligence.mobile;
+
+          import android.annotation.SuppressLint;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          import java.io.BufferedReader;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.nio.charset.StandardCharsets;
+
+          import org.json.JSONObject;
+
+          /**
+           * Hosts the Mine Intelligence app (assets/index.html) in a WebView.
+           * Everything runs on the phone; the network is only used if the user
+           * configures a local Ollama server in Settings.
+           */
+          public class MainActivity extends Activity {
+              private static final int PICK_FILE = 1;
+              private WebView web;
+              private ValueCallback<Uri[]> pending;
+              private boolean pageReady = false;
+              private Uri queuedCsv = null;
+
+              @SuppressLint("SetJavaScriptEnabled")
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  web = new WebView(this);
+                  setContentView(web);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(false);
+                  s.setAllowContentAccess(true);
+                  web.addJavascriptInterface(new Bridge(), "AndroidBridge");
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if ("https".equals(u.getScheme()) || "http".equals(u.getScheme())) {
+                              startActivity(new Intent(Intent.ACTION_VIEW, u));
+                              return true;
+                          }
+                          return false;
+                      }
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          pageReady = true;
+                          if (queuedCsv != null) { deliverCsv(queuedCsv); queuedCsv = null; }
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (pending != null) pending.onReceiveValue(null);
+                          pending = cb;
+                          Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                          i.addCategory(Intent.CATEGORY_OPENABLE);
+                          i.setType("*/*");
+                          i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/csv", "text/comma-separated-values", "text/plain", "application/json", "application/octet-stream"});
+                          try {
+                              startActivityForResult(Intent.createChooser(i, "Choose a file"), PICK_FILE);
+                          } catch (Exception e) {
+                              pending = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+                  // The whole app is one offline file bundled in assets.
+                  web.loadUrl("file:///android_asset/index.html");
+                  handleIntent(getIntent());
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  handleIntent(intent);
+              }
+
+              private void handleIntent(Intent intent) {
+                  if (intent == null) return;
+                  Uri uri = null;
+                  if (Intent.ACTION_VIEW.equals(intent.getAction())) uri = intent.getData();
+                  else if (Intent.ACTION_SEND.equals(intent.getAction())) uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                  if (uri == null) return;
+                  if (pageReady) deliverCsv(uri); else queuedCsv = uri;
+              }
+
+              private void deliverCsv(Uri uri) {
+                  try (InputStream in = getContentResolver().openInputStream(uri);
+                       BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                      StringBuilder sb = new StringBuilder();
+                      char[] buf = new char[8192];
+                      int n;
+                      while ((n = r.read(buf)) > 0) {
+                          sb.append(buf, 0, n);
+                          if (sb.length() > 25 * 1024 * 1024) break;
+                      }
+                      String name = uri.getLastPathSegment() == null ? "shared.csv" : uri.getLastPathSegment();
+                      String js = "window.loadCsvFromAndroid(" + JSONObject.quote(sb.toString()) + "," + JSONObject.quote(name) + ")";
+                      web.evaluateJavascript(js, null);
+                  } catch (Exception e) {
+                      web.evaluateJavascript("window.loadCsvFromAndroid && 0", null);
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req == PICK_FILE && pending != null) {
+                      Uri[] result = WebChromeClient.FileChooserParams.parseResult(res, data);
+                      pending.onReceiveValue(result);
+                      pending = null;
+                      return;
+                  }
+                  super.onActivityResult(req, res, data);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("window.handleBack ? window.handleBack() : false", value -> {
+                      if (!"true".equals(value)) MainActivity.super.onBackPressed();
+                  });
+              }
+
+              /** Exposed to the page as window.AndroidBridge. */
+              private class Bridge {
+                  @JavascriptInterface
+                  public void share(String name, String text) {
+                      Intent send = new Intent(Intent.ACTION_SEND);
+                      send.setType("text/plain");
+                      send.putExtra(Intent.EXTRA_SUBJECT, name);
+                      send.putExtra(Intent.EXTRA_TITLE, name);
+                      send.putExtra(Intent.EXTRA_TEXT, text);
+                      runOnUiThread(() -> startActivity(Intent.createChooser(send, "Share " + name)));
+                  }
+              }
+          }
+          EOF_FILE
+          mkdir -p mobile-android/app/src/main/assets
+          cp mine-intelligence-mobile.html mobile-android/app/src/main/assets/index.html
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build
+        working-directory: mobile-android
+        run: |
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../MineIntelligenceMobile.apk
+      - name: Publish the APK as a release (download it from the Releases page)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mobile-latest --yes --cleanup-tag || true
+          gh release create mobile-latest MineIntelligenceMobile.apk --target "${{ github.sha }}" --title "Mine Intelligence Mobile" --notes "Tap MineIntelligenceMobile.apk below to download, then open it to install."
